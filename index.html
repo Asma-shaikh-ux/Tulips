@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holographic tulip bouquet</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#090314; }
+  body { background:radial-gradient(ellipse at 50% 65%, #2b0b3a, #090314 70%); }
+  canvas { display:block; touch-action:none; cursor:grab; }
+  button { position:fixed; bottom:24px; left:50%; transform:translateX(-50%);
+    font:16px Georgia, serif; color:#ffd6ec; background:transparent;
+    border:1px solid #ff7ac3; border-radius:30px; padding:10px 24px; cursor:pointer; }
+</style>
+</head>
+<body>
+<button id="replay">Bloom again</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 0.1, 100);
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+function resize(){
+  camera.aspect = innerWidth/innerHeight;
+  camera.position.set(0, 0.8, Math.max(12, 8.5/camera.aspect));
+  camera.lookAt(0, 0.2, 0);
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+const time = { value:0 };
+const bouquet = new THREE.Group();
+scene.add(bouquet);
+const parts = [];
+
+// Holographic material: glowing edges, moving scan lines, soft colour shift
+function holo(color, edge, opacity){
+  return new THREE.ShaderMaterial({
+    transparent:true, side:THREE.DoubleSide, depthWrite:false,
+    blending:THREE.AdditiveBlending,
+    uniforms:{ time, color:{value:new THREE.Color(color)},
+      edge:{value:new THREE.Color(edge)}, opacity:{value:opacity} },
+    vertexShader:`
+      varying vec3 vN, vV, vW; varying vec2 vUv;
+      void main(){
+        vUv = uv;
+        vec4 w = modelMatrix * vec4(position,1.0);
+        vW = w.xyz;
+        vec4 mv = viewMatrix * w;
+        vV = -mv.xyz;
+        vN = normalMatrix * normal;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader:`
+      uniform float time, opacity; uniform vec3 color, edge;
+      varying vec3 vN, vV, vW; varying vec2 vUv;
+      void main(){
+        float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
+        float scan = 0.85 + 0.15*sin(vW.y*40.0 - time*4.0);
+        float shimmer = 0.5 + 0.5*sin(vW.y*2.0 + vW.x*3.0 + time*1.5);
+        vec3 c = mix(color, edge, clamp(f + shimmer*0.3, 0.0, 1.0));
+        float rim = smoothstep(0.38, 0.5, abs(vUv.x-0.5));
+        gl_FragColor = vec4(c*scan, opacity*(0.55 + f + rim*0.6));
+      }`
+  });
+}
+
+// Each part flies up from below and settles into place
+function add(mesh, delay){
+  mesh.userData = {
+    delay,
+    home: mesh.position.clone(),
+    rot: mesh.rotation.clone(),
+    off: new THREE.Vector3((Math.random()-0.5)*5, -9 - Math.random()*3, (Math.random()-0.5)*4),
+    spin: (Math.random()-0.5)*5
+  };
+  bouquet.add(mesh);
+  parts.push(mesh);
+}
+
+// A cupped, pointed tulip petal
+function petalGeometry(){
+  const g = new THREE.PlaneGeometry(1, 1, 16, 24);
+  const p = g.attributes.position;
+  for(let i=0;i<p.count;i++){
+    const u = p.getX(i)*2, t = p.getY(i)+0.5;
+    const width = 0.46*Math.pow(Math.sin(Math.PI*Math.min(t*0.82+0.06, 1)), 0.8)*(1 - Math.pow(t,6));
+    const a = u*width/0.42;
+    const r = 0.08 + 0.38*Math.sin(t*Math.PI*0.72);
+    p.setXYZ(i, Math.sin(a)*r, t*1.15, Math.cos(a)*r);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const petal = petalGeometry();
+const pinks = ['#ff2e93', '#ff5fae', '#ff85c8', '#f0389f'];
+const petalMats = pinks.map(c => holo(c, '#ffd9f4', 0.34));
+const stemMat = holo('#1fbf8f', '#b6fff0', 0.45);
+const tie = new THREE.Vector3(0, -1.5, 0);
+
+const heads = [
+  [0,2.5,0], [-1,2.1,0.4], [1,2.15,0.3], [-0.4,1.8,1],
+  [0.55,1.75,0.95], [-0.6,2.35,-0.7], [0.65,2.4,-0.65],
+  [-1.6,1.55,-0.1], [1.6,1.6,-0.15]
+];
+
+heads.forEach((h, i) => {
+  const head = new THREE.Vector3(...h);
+  const dir = new THREE.Vector3(head.x*0.45, 1, head.z*0.45).normalize();
+  const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+
+  // stem: from below the ribbon, through the tie, up to the flower
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-head.x*0.3, -2.9, -head.z*0.3),
+    tie.clone(),
+    new THREE.Vector3(head.x*0.55, head.y*0.35, head.z*0.55),
+    head
+  ]);
+  add(new THREE.Mesh(new THREE.TubeGeometry(curve, 40, 0.035, 8), stemMat), i*0.08);
+
+  // six petals: three inner, three outer
+  for(let k=0;k<6;k++){
+    const inner = k < 3;
+    const m = new THREE.Mesh(petal, petalMats[(i + (inner?1:0)) % 4]);
+    const yaw = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0,1,0), k*Math.PI*2/3 + (inner?0:Math.PI/3) + i);
+    m.quaternion.copy(tilt).multiply(yaw);
+    m.position.copy(head);
+    m.scale.setScalar(inner ? 0.62 : 0.72);
+    add(m, 1.7 + i*0.12 + k*0.08);
+  }
+});
+
+// Long leaves
+for(let i=0;i<7;i++){
+  const m = new THREE.Mesh(petal, stemMat);
+  const a = i*Math.PI*2/7;
+  m.position.set(0, -1.3, 0);
+  m.scale.set(0.55, 2.6 + (i%3)*0.3, 0.3);
+  m.rotation.set(Math.cos(a)*0.6, 0, -Math.sin(a)*0.6);
+  add(m, 0.8 + i*0.1);
+}
+
+// Wrapping: overlapping paper sheets with wavy, pointed tops
+function sheet(start, length, top, delay, color){
+  const g = new THREE.CylinderGeometry(1, 1, 1, 30, 12, true, start, length);
+  const p = g.attributes.position, uv = g.attributes.uv;
+  for(let i=0;i<p.count;i++){
+    const u = uv.getX(i), t = uv.getY(i);
+    const height = top + 0.55*Math.sin(u*Math.PI) + 0.08*Math.sin(u*25);
+    const y = -2.7 + t*(height + 2.7);
+    const r = y < -1.5 ? 0.22 + (-1.5 - y)*0.45 : 0.22 + (y + 1.5)*0.75;
+    const a = start + u*length;
+    p.setXYZ(i, Math.sin(a)*r, y, Math.cos(a)*r*0.75);
+  }
+  g.computeVertexNormals();
+  add(new THREE.Mesh(g, holo(color, '#c9b8ff', 0.16)), delay);
+}
+sheet(Math.PI*0.45, Math.PI*1.1, 1.0, 3.2, '#b04cff');  // back
+sheet(-Math.PI*0.75, Math.PI, 0.15, 3.5, '#ff6fc0');    // front left
+sheet(-Math.PI*0.25, Math.PI, 0.0, 3.8, '#ff8fd0');     // front right
+
+// Ribbon and bow
+const ribbon = holo('#ff1f8f', '#ffffff', 0.75);
+const band = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.07, 10, 48), ribbon);
+band.position.copy(tie);
+band.rotation.x = Math.PI/2;
+add(band, 4.4);
+[-1,1].forEach(s => {
+  const loop = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.055, 10, 40), ribbon);
+  loop.position.set(s*0.3, -1.45, 0.33);
+  loop.scale.y = 0.55;
+  loop.rotation.z = s*0.35;
+  add(loop, 4.6);
+  const tail = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0,-1.5,0.34), new THREE.Vector3(s*0.25,-2,0.55),
+    new THREE.Vector3(s*0.55,-2.55,0.5)
+  ]);
+  add(new THREE.Mesh(new THREE.TubeGeometry(tail, 24, 0.05, 8), ribbon), 4.8);
+});
+
+// Sparkles drifting upward
+const N = 700, pos = new Float32Array(N*3);
+for(let i=0;i<N;i++){
+  pos[i*3] = (Math.random()-0.5)*9;
+  pos[i*3+1] = Math.random()*10 - 5;
+  pos[i*3+2] = (Math.random()-0.5)*6;
+}
+const dust = new THREE.BufferGeometry();
+dust.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+scene.add(new THREE.Points(dust, new THREE.PointsMaterial({
+  color:'#ff9ed6', size:0.04, transparent:true, opacity:0.8,
+  blending:THREE.AdditiveBlending, depthWrite:false
+})));
+
+// Drag to rotate
+let angle = 0, dragging = false, lastX = 0;
+const el = renderer.domElement;
+el.onpointerdown = e => { dragging = true; lastX = e.clientX; el.setPointerCapture(e.pointerId); };
+el.onpointermove = e => { if(dragging){ angle += (e.clientX-lastX)*0.01; lastX = e.clientX; } };
+el.onpointerup = el.onpointercancel = () => dragging = false;
+
+const clock = new THREE.Clock();
+let start = 0, last = 0;
+document.getElementById('replay').onclick = () => { start = clock.getElapsedTime(); angle = 0; };
+
+function animate(){
+  requestAnimationFrame(animate);
+  const now = clock.getElapsedTime(), dt = now - last;
+  last = now;
+  time.value = now;
+
+  parts.forEach(m => {
+    const d = m.userData;
+    const x = Math.min(Math.max((now - start - d.delay)/2.2, 0), 1);
+    const left = Math.pow(1-x, 3);  // eases to zero
+    m.visible = x > 0;
+    m.position.copy(d.home).addScaledVector(d.off, left);
+    if(d.quat === undefined) d.quat = m.quaternion.clone();
+    m.quaternion.copy(d.quat);
+    m.rotateY(d.spin*left);
+    m.rotateZ(d.spin*left*0.5);
+  });
+
+  if(!dragging && now - start > 6) angle += dt*0.3;
+  bouquet.rotation.y = angle;
+  bouquet.position.y = Math.sin(now)*0.07;
+
+  for(let i=0;i<N;i++){
+    pos[i*3+1] += dt*0.35;
+    if(pos[i*3+1] > 5) pos[i*3+1] = -5;
+  }
+  dust.attributes.position.needsUpdate = true;
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
